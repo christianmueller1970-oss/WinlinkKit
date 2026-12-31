@@ -53,6 +53,52 @@ private actor FakeRigctld {
         try await off
     }
 
+    /// Kenwood's `TX` (from `\set_ptt 1`) takes the modulation from the
+    /// microphone; modem audio needs `TX1`, i.e. `\set_ptt 3`.
+    @Test func setPTTUsesDataPTTForKenwoodModels() async throws {
+        for model in [2031, 2037, 2039, 2041] {
+            let (client, rigctld) = await makePair()
+            await client.setHamlibModel(model)
+
+            async let on: Void = client.setPTT(true)
+            #expect(try await rigctld.readCommand() == "\\set_ptt 3")
+            await rigctld.reply("RPRT 0")
+            try await on
+
+            async let off: Void = client.setPTT(false)
+            #expect(try await rigctld.readCommand() == "\\set_ptt 0")
+            await rigctld.reply("RPRT 0")
+            try await off
+        }
+    }
+
+    /// Icom reads only `1` as transmit — a `3` would unkey. Every model
+    /// outside the list, and an unknown one, keeps the plain value.
+    @Test func setPTTKeepsPlainPTTForOtherModels() async throws {
+        // IC-705, IC-7300, FT-991, TS-2000, TS-480, Dummy
+        for model in [3085, 3073, 1035, 2014, 2028, 1] {
+            #expect(RigctldClient.pttValue(on: true, hamlibModel: model) == 1)
+            #expect(RigctldClient.pttValue(on: false, hamlibModel: model) == 0)
+        }
+        #expect(RigctldClient.pttValue(on: true, hamlibModel: nil) == 1)
+        #expect(RigctldClient.dataPTTModels == [2031, 2037, 2039, 2041])
+
+        let (client, rigctld) = await makePair()
+        await client.setHamlibModel(3085)
+        async let on: Void = client.setPTT(true)
+        #expect(try await rigctld.readCommand() == "\\set_ptt 1")
+        await rigctld.reply("RPRT 0")
+        try await on
+
+        // Forgetting the model returns to the plain value.
+        await client.setHamlibModel(2031)
+        await client.setHamlibModel(nil)
+        async let again: Void = client.setPTT(true)
+        #expect(try await rigctld.readCommand() == "\\set_ptt 1")
+        await rigctld.reply("RPRT 0")
+        try await again
+    }
+
     @Test func setPTTThrowsOnNonZeroRPRT() async throws {
         let (client, rigctld) = await makePair()
 

@@ -50,8 +50,33 @@ public actor RigctldClient {
     /// (Go: hamlib.TCPTimeout — rigctld answers locally, 1 s is plenty).
     private static let commandTimeout: TimeInterval = 1
 
+    /// Hamlib models whose backend tells microphone PTT from data PTT.
+    ///
+    /// For these, `\set_ptt 1` becomes Kenwood's bare `TX`, which
+    /// takes the modulation from the microphone — a modem's audio on
+    /// the USB codec or ACC2 never reaches the air. Only `\set_ptt 3`
+    /// (RIG_PTT_ON_DATA) becomes `TX1` (Hamlib 4.7.2,
+    /// `kenwood_set_ptt`). Reported on the TS-590S (2031); the
+    /// TS-590SG (2037), TS-990S (2039) and TS-890S (2041) share that
+    /// function but are untested on the air.
+    ///
+    /// Deliberately a short list and not "every rig": Icom treats
+    /// only `1` as transmit, a `3` there would unkey.
+    public static let dataPTTModels: Set<Int> = [2031, 2037, 2039, 2041]
+
+    /// The value for `\set_ptt`. Everything this client keys is modem
+    /// audio, so a model from `dataPTTModels` keys with data PTT.
+    public static func pttValue(on: Bool, hamlibModel: Int?) -> Int {
+        guard on else { return 0 }
+        if let hamlibModel, dataPTTModels.contains(hamlibModel) { return 3 }
+        return 1
+    }
+
     private let transport: any WinlinkTransport
     private var closed = false
+    /// The rig rigctld drives, if the host app knows it; see
+    /// `setHamlibModel`.
+    private var hamlibModel: Int?
 
     // Reply plumbing (same pattern as VaraModem): a long-lived read
     // loop feeds complete lines; `readLine` awaits the next one. The
@@ -71,16 +96,30 @@ public actor RigctldClient {
     }
 
     /// Connects to rigctld via TCP.
+    ///
+    /// `hamlibModel` is the model number rigctld was started with
+    /// (`-m`), if the host app knows it — see `setHamlibModel`.
     public static func connect(
-        host: String = "localhost", port: UInt16 = defaultPort
+        host: String = "localhost", port: UInt16 = defaultPort, hamlibModel: Int? = nil
     ) async throws -> RigctldClient {
         let transport = try await TCPTransport.connect(host: host, port: port)
-        return RigctldClient(transport: transport)
+        let client = RigctldClient(transport: transport)
+        await client.setHamlibModel(hamlibModel)
+        return client
+    }
+
+    /// Tells the client which rig rigctld drives, so `setPTT` can key
+    /// with data PTT where the backend needs it (`dataPTTModels`).
+    /// nil — a daemon somebody else started — keeps the plain
+    /// `\set_ptt 1`.
+    public func setHamlibModel(_ model: Int?) {
+        hamlibModel = model
     }
 
     /// Keys or unkeys the transmitter (Go: tcpVFO.SetPTT).
     public func setPTT(_ on: Bool) async throws {
-        _ = try await command("\\set_ptt \(on ? 1 : 0)")
+        let value = Self.pttValue(on: on, hamlibModel: hamlibModel)
+        _ = try await command("\\set_ptt \(value)")
     }
 
     /// Reads the PTT state (Go: tcpVFO.GetPTT). Hamlib reports
